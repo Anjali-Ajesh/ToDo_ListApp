@@ -1,0 +1,270 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>To-Do List App</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <style>
+        body {
+            font-family: 'Inter', sans-serif;
+        }
+        /* Show delete button on hover */
+        .task-item:hover .delete-btn {
+            opacity: 1;
+        }
+    </style>
+</head>
+<body class="bg-gray-100 dark:bg-gray-900 text-gray-900 dark:text-gray-100">
+    <div class="container mx-auto max-w-lg mt-12 p-6 bg-white dark:bg-gray-800 rounded-2xl shadow-2xl">
+        <header class="text-center mb-6">
+            <h1 class="text-4xl font-bold text-gray-800 dark:text-white">My Tasks</h1>
+            <p class="text-gray-500 dark:text-gray-400">A real-time, collaborative to-do list.</p>
+        </header>
+
+        <!-- Form to add new tasks -->
+        <form id="add-task-form" class="flex gap-4 mb-6">
+            <input type="text" id="task-input" placeholder="What needs to be done?" class="flex-grow p-3 border-2 border-gray-200 dark:border-gray-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 dark:bg-gray-700 transition duration-300" required>
+            <button type="submit" class="bg-blue-600 text-white px-6 py-3 rounded-lg font-semibold hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-2 dark:focus:ring-offset-gray-800 transition duration-300">Add</button>
+        </form>
+
+        <!-- Task list container -->
+        <div id="task-list" class="space-y-3">
+            <!-- Tasks will be dynamically inserted here by JavaScript -->
+        </div>
+
+        <!-- Loading Spinner -->
+        <div id="loading" class="text-center mt-8 hidden">
+             <svg class="animate-spin h-8 w-8 text-blue-500 mx-auto" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
+                <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
+                <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
+            </svg>
+            <p class="text-gray-500 dark:text-gray-400 mt-2">Loading tasks...</p>
+        </div>
+
+        <!-- Message for when there are no tasks -->
+        <div id="no-tasks-message" class="text-center mt-8 hidden">
+            <p class="text-gray-500 dark:text-gray-400">You have no tasks yet. Add one above!</p>
+        </div>
+
+        <!-- User ID display for collaboration reference -->
+        <div id="user-info" class="text-center mt-8 text-xs text-gray-400 dark:text-gray-500">
+            <p>Your User ID:</p>
+            <p id="user-id" class="font-mono bg-gray-200 dark:bg-gray-700 rounded p-1 inline-block"></p>
+        </div>
+    </div>
+
+    <script type="module">
+        // Import necessary functions from the Firebase SDK
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { getFirestore, collection, addDoc, onSnapshot, doc, updateDoc, deleteDoc, query } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+        // --- Firebase Configuration ---
+        // These variables are provided by the hosting environment.
+        const firebaseConfig = typeof __firebase_config !== 'undefined' ? JSON.parse(__firebase_config) : { apiKey: "your-api-key", authDomain: "your-auth-domain", projectId: "your-project-id" };
+        const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-todo-app';
+
+        // --- DOM Element References ---
+        const taskForm = document.getElementById('add-task-form');
+        const taskInput = document.getElementById('task-input');
+        const taskList = document.getElementById('task-list');
+        const loadingIndicator = document.getElementById('loading');
+        const noTasksMessage = document.getElementById('no-tasks-message');
+        const userIdDisplay = document.getElementById('user-id');
+
+        // --- Firebase Service Initialization ---
+        let app, db, auth;
+        let userId = null;
+        let tasksUnsubscribe = null; // To hold the real-time listener unsubscribe function
+
+        // Function to initialize Firebase services
+        function initializeFirebase() {
+            try {
+                app = initializeApp(firebaseConfig);
+                db = getFirestore(app);
+                auth = getAuth(app);
+                handleAuthentication();
+            } catch (error) {
+                console.error("Error initializing Firebase:", error);
+                // Use a custom modal in a real app instead of alert
+                alert("Could not connect to the database. Please check the console for errors.");
+            }
+        }
+
+        // --- Authentication Handling ---
+        // Handles user sign-in state. Firestore requires authentication to enforce security rules.
+        async function handleAuthentication() {
+            onAuthStateChanged(auth, async (user) => {
+                if (user) {
+                    // User is signed in.
+                    userId = user.uid;
+                    userIdDisplay.textContent = userId;
+                    console.log("User authenticated with UID:", userId);
+                    loadTasks(); // Load tasks now that we have a user ID
+                } else {
+                    // User is signed out. Attempt to sign in.
+                    console.log("No user found, attempting to sign in...");
+                    try {
+                        if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+                            // Use custom token if provided by the environment
+                            await signInWithCustomToken(auth, __initial_auth_token);
+                        } else {
+                            // Fallback to anonymous sign-in
+                            await signInAnonymously(auth);
+                        }
+                    } catch (error) {
+                        console.error("Error during sign-in:", error);
+                        alert("Authentication failed. The app may not work correctly.");
+                    }
+                }
+            });
+        }
+        
+        // --- Firestore Data Logic ---
+        // Returns a reference to the shared tasks collection for this app instance.
+        function getTasksCollectionRef() {
+            return collection(db, `artifacts/${appId}/public/data/tasks`);
+        }
+
+        // Sets up a real-time listener for tasks from Firestore.
+        function loadTasks() {
+            if (!userId) {
+                console.error("Cannot load tasks: User not authenticated.");
+                return;
+            }
+
+            loadingIndicator.classList.remove('hidden');
+            noTasksMessage.classList.add('hidden');
+            taskList.innerHTML = '';
+
+            const tasksQuery = query(getTasksCollectionRef());
+
+            // Detach any previous listener to prevent memory leaks
+            if (tasksUnsubscribe) {
+                tasksUnsubscribe();
+            }
+
+            // onSnapshot listens for real-time updates
+            tasksUnsubscribe = onSnapshot(tasksQuery, (snapshot) => {
+                loadingIndicator.classList.add('hidden');
+                if (snapshot.empty) {
+                    noTasksMessage.classList.remove('hidden');
+                    taskList.innerHTML = ''; // Clear list if it becomes empty
+                } else {
+                    noTasksMessage.classList.add('hidden');
+                    const tasks = [];
+                    snapshot.forEach(doc => {
+                        tasks.push({ id: doc.id, ...doc.data() });
+                    });
+                    renderTasks(tasks); // Re-render the list with new data
+                }
+            }, (error) => {
+                console.error("Error fetching tasks:", error);
+                loadingIndicator.classList.add('hidden');
+                alert("Failed to load tasks. Please check the console.");
+            });
+        }
+
+        // --- UI Rendering ---
+        // Renders the list of tasks to the DOM.
+        function renderTasks(tasks) {
+            taskList.innerHTML = ''; // Clear the list before re-rendering
+            // Sort tasks by creation date to maintain a consistent order
+            tasks.sort((a, b) => (a.createdAt?.seconds || 0) - (b.createdAt?.seconds || 0)); 
+            
+            tasks.forEach(task => {
+                const taskElement = document.createElement('div');
+                taskElement.className = `task-item flex items-center justify-between p-4 bg-gray-50 dark:bg-gray-700/50 rounded-lg shadow-sm transition-all duration-300`;
+                taskElement.dataset.id = task.id;
+
+                const isCompleted = task.completed;
+                
+                taskElement.innerHTML = `
+                    <div class="flex items-center gap-3">
+                        <input type="checkbox" ${isCompleted ? 'checked' : ''} class="h-5 w-5 rounded border-gray-300 text-blue-600 focus:ring-blue-500 cursor-pointer">
+                        <span class="text-lg ${isCompleted ? 'line-through text-gray-400 dark:text-gray-500' : 'text-gray-800 dark:text-gray-200'}">${escapeHTML(task.text)}</span>
+                    </div>
+                    <button class="delete-btn text-gray-400 hover:text-red-500 transition-colors opacity-0">
+                        <svg xmlns="http://www.w3.org/2000/svg" class="h-6 w-6" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12" />
+                        </svg>
+                    </button>
+                `;
+                
+                // Add event listener for toggling completion status
+                const checkbox = taskElement.querySelector('input[type="checkbox"]');
+                checkbox.addEventListener('change', () => toggleTaskCompletion(task.id, checkbox.checked));
+
+                // Add event listener for deleting a task
+                const deleteButton = taskElement.querySelector('.delete-btn');
+                deleteButton.addEventListener('click', () => deleteTask(task.id));
+
+                taskList.appendChild(taskElement);
+            });
+        }
+
+        // --- Event Handlers for User Actions ---
+        // Handles the form submission to add a new task.
+        taskForm.addEventListener('submit', async (e) => {
+            e.preventDefault();
+            if (!userId) {
+                alert("You must be signed in to add tasks.");
+                return;
+            }
+            const taskText = taskInput.value.trim();
+            if (taskText) {
+                try {
+                    // Add a new document to the tasks collection
+                    await addDoc(getTasksCollectionRef(), {
+                        text: taskText,
+                        completed: false,
+                        createdAt: new Date(), // Use a server timestamp in a production app
+                        ownerId: userId 
+                    });
+                    taskInput.value = ''; // Clear the input field
+                } catch (error) {
+                    console.error("Error adding task: ", error);
+                    alert("Failed to add task. Please try again.");
+                }
+            }
+        });
+
+        // Updates a task's 'completed' status in Firestore.
+        async function toggleTaskCompletion(taskId, isCompleted) {
+            const taskRef = doc(db, `artifacts/${appId}/public/data/tasks`, taskId);
+            try {
+                await updateDoc(taskRef, {
+                    completed: isCompleted
+                });
+            } catch (error) {
+                console.error("Error updating task: ", error);
+                alert("Failed to update task status.");
+            }
+        }
+
+        // Deletes a task from Firestore.
+        async function deleteTask(taskId) {
+            const taskRef = doc(db, `artifacts/${appId}/public/data/tasks`, taskId);
+            try {
+                await deleteDoc(taskRef);
+            } catch (error) {
+                console.error("Error deleting task: ", error);
+                alert("Failed to delete task.");
+            }
+        }
+        
+        // --- Utility Functions ---
+        // A simple utility to prevent HTML injection.
+        function escapeHTML(str) {
+            const p = document.createElement("p");
+            p.appendChild(document.createTextNode(str));
+            return p.innerHTML;
+        }
+
+        // --- Initial Application Load ---
+        document.addEventListener('DOMContentLoaded', initializeFirebase);
+    </script>
+</body>
+</html>
